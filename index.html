@@ -653,4 +653,235 @@ function playPrev() {
 
 function playNext() {
   if (!currentPlayList.length) return;
-  currentPlayIndex
+  currentPlayIndex = (currentPlayIndex + 1) % currentPlayList.length;
+  forcedM3U8 = false;
+  loadCurrent();
+}
+
+function reloadStream() { loadCurrent(); }
+
+function goFullscreen() {
+  const v = document.getElementById('video');
+  if (v.requestFullscreen) v.requestFullscreen();
+  else if (v.webkitRequestFullscreen) v.webkitRequestFullscreen();
+  else if (v.webkitEnterFullscreen) v.webkitEnterFullscreen();
+}
+
+/* ====== EPG ====== */
+
+function parseXmlDate(s) {
+  // Formato: 20261222010000 -0600
+  const m = s.match(/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})\s*([+-]\d{4})?$/);
+  if (!m) return new Date(s);
+  const [, y, mo, d, h, mi, se, tz] = m;
+  let iso = `${y}-${mo}-${d}T${h}:${mi}:${se}`;
+  if (tz) iso += `${tz.slice(0,3)}:${tz.slice(3)}`;
+  return new Date(iso);
+}
+
+async function loadEpg(force) {
+  const now = Date.now();
+  // Caché de 6 horas
+  if (!force && epgData && (now - epgFetchedAt) < 6 * 3600 * 1000) return epgData;
+  const res = await fetch(EPG_URL, { cache: 'no-store' });
+  if (!res.ok) throw new Error('Error al descargar la EPG');
+  const text = await res.text();
+  const parser = new DOMParser();
+  const xml = parser.parseFromString(text, 'text/xml');
+
+  const data = { channels: {}, programmes: [] };
+
+  xml.querySelectorAll('channel').forEach(ch => {
+    const id = ch.getAttribute('id');
+    const name = ch.querySelector('display-name')?.textContent || id;
+    const icon = ch.querySelector('icon')?.getAttribute('src') || '';
+    if (id) data.channels[id] = { name, icon };
+  });
+
+  xml.querySelectorAll('programme').forEach(p => {
+    const channel = p.getAttribute('channel');
+    const start = parseXmlDate(p.getAttribute('start'));
+    const stop = parseXmlDate(p.getAttribute('stop'));
+    const title = p.querySelector('title')?.textContent || '';
+    const sub = p.querySelector('sub-title')?.textContent || '';
+    const desc = p.querySelector('desc')?.textContent || '';
+    if (channel && !isNaN(start) && !isNaN(stop)) {
+      data.programmes.push({ channel, start: start.getTime(), stop: stop.getTime(), title, sub, desc });
+    }
+  });
+
+  epgData = data;
+  epgFetchedAt = now;
+  localStorage.setItem('epg_data', JSON.stringify(data));
+  localStorage.setItem('epg_fetched_at', String(now));
+  return data;
+}
+
+function getEpgIdForChannel(ch) {
+  // 1) Mapeo manual guardado
+  const key = ch.id || ch.name;
+  if (epgMappings[key] && epgData && epgData.channels[epgMappings[key]]) return epgMappings[key];
+  // 2) tvg-id directo
+  if (ch.id && epgData && epgData.channels[ch.id]) return ch.id;
+  // 3) tvg-name / epg field
+  if (ch.epg && epgData && epgData.channels[ch.epg]) return ch.epg;
+  return null;
+}
+
+function openEpgForCurrent() {
+  const c = currentPlayList[currentPlayIndex];
+  if (!c) return;
+  closePlayer();
+  const idx = channels.indexOf(c);
+  openEpg(idx);
+}
+
+async function openEpg(channelIndex) {
+  epgModalChannelIndex = channelIndex !== undefined ? channelIndex : -1;
+  document.getElementById('epgModal').classList.add('open');
+  const titleEl = document.getElementById('epgTitle');
+  const noteEl = document.getElementById('epgNote');
+  const listEl = document.getElementById('epgList');
+  const nowEl = document.getElementById('epgNow');
+  const mapEl = document.getElementById('epgMap');
+
+  titleEl.textContent = '📅 Guía EPG';
+  noteEl.textContent = 'Cargando guía...';
+  listEl.innerHTML = '';
+  nowEl.style.display = 'none';
+  mapEl.style.display = 'none';
+
+  try {
+    await loadEpg(false);
+  } catch (e) {
+    noteEl.textContent = '⚠️ No se pudo cargar la EPG. Verifica tu conexión.';
+    return;
+  }
+
+  if (!epgData) { noteEl.textContent = 'Sin datos de EPG.'; return; }
+
+  const now = Date.now();
+
+  if (epgModalChannelIndex < 0) {
+    // Mostrar todos los canales de la EPG
+    titleEl.textContent = '📅 Canales en la EPG';
+    noteEl.textContent = `${Object.keys(epgData.channels).length} canales en la guía`;
+    const items = Object.entries(epgData.channels).map(([id, ch]) => {
+      const progs = epgData.programmes.filter(p => p.channel === id);
+      const cur = progs.find(p => p.start <= now && p.stop > now);
+      return `<div class="epg-item">
+        <div class="time">${cur ? fmtTime(cur.start) + ' - ' + fmtTime(cur.stop) : ''}</div>
+        <div class="title">${esc(ch.name)}<div class="sub">${cur ? esc(cur.title) : 'Sin programación actual'}</div></div>
+      </div>`;
+    }).join('');
+    listEl.innerHTML = items || '<div class="empty">Sin canales en la guía</div>';
+    return;
+  }
+
+  // Canal específico
+  const ch = channels[epgModalChannelIndex];
+  if (!ch) return;
+  titleEl.textContent = '📅 ' + (ch.name || 'Canal');
+
+  const epgId = getEpgIdForChannel(ch);
+  if (!epgId) {
+    noteEl.textContent = 'Este canal no tiene ID vinculado a la EPG. Escribe el ID exacto para vincularlo.';
+    mapEl.style.display = 'flex';
+    document.getElementById('epgMapInput').value = '';
+    // Sugerencia: listar IDs disponibles
+    const available = Object.keys(epgData.channels).slice(0, 20).join(', ');
+    noteEl.textContent += '\nAlgunos IDs disponibles: ' + available;
+    listEl.innerHTML = '';
+    return;
+  }
+
+  mapEl.style.display = 'flex';
+  document.getElementById('epgMapInput').value = epgId;
+
+  const progs = epgData.programmes
+    .filter(p => p.channel === epgId)
+    .sort((a, b) => a.start - b.start);
+
+  if (!progs.length) {
+    noteEl.textContent = 'La EPG no tiene programación para este canal.';
+    listEl.innerHTML = '';
+    return;
+  }
+
+  const cur = progs.find(p => p.start <= now && p.stop > now);
+  const next = progs.find(p => p.start > now);
+
+  if (cur) {
+    nowEl.style.display = 'block';
+    nowEl.innerHTML = `<div class="now">▶ Ahora: ${esc(cur.title)}</div>` +
+      (cur.sub ? `<div class="next">${esc(cur.sub)}</div>` : '') +
+      `<div class="next">${fmtTime(cur.start)} - ${fmtTime(cur.stop)}</div>` +
+      (next ? `<div class="next">⏭ Siguiente: ${esc(next.title)} (${fmtTime(next.start)})</div>` : '');
+  } else if (next) {
+    nowEl.style.display = 'block';
+    nowEl.innerHTML = `<div class="now">Sin programa actual</div><div class="next">⏭ Siguiente: ${esc(next.title)} (${fmtTime(next.start)})</div>`;
+  }
+
+  noteEl.textContent = `${progs.length} programas en la guía`;
+
+  // Mostrar programas del día actual
+  const todayStart = new Date(); todayStart.setHours(0,0,0,0);
+  const todayEnd = new Date(todayStart); todayEnd.setDate(todayEnd.getDate() + 1);
+
+  const todayProgs = progs.filter(p => p.stop > todayStart.getTime() && p.start < todayEnd.getTime());
+
+  listEl.innerHTML = todayProgs.map(p => {
+    const isCur = p.start <= now && p.stop > now;
+    return `<div class="epg-item${isCur ? ' current' : ''}">
+      <div class="time">${fmtTime(p.start)}<br>${fmtTime(p.stop)}</div>
+      <div class="title">${esc(p.title)}${p.sub ? `<div class="sub">${esc(p.sub)}</div>` : ''}</div>
+    </div>`;
+  }).join('') || '<div class="empty">Sin programación para hoy</div>';
+}
+
+function fmtTime(ms) {
+  const d = new Date(ms);
+  return d.toLocaleTimeString('es-CR', { hour: '2-digit', minute: '2-digit', hour12: false });
+}
+
+function closeEpg() {
+  document.getElementById('epgModal').classList.remove('open');
+  epgModalChannelIndex = -1;
+}
+
+function forceReloadEpg() {
+  localStorage.removeItem('epg_data');
+  localStorage.removeItem('epg_fetched_at');
+  epgData = null;
+  epgFetchedAt = 0;
+  if (epgModalChannelIndex >= 0) openEpg(epgModalChannelIndex);
+  else openEpg();
+}
+
+function saveEpgMapping() {
+  if (epgModalChannelIndex < 0) return;
+  const ch = channels[epgModalChannelIndex];
+  const input = document.getElementById('epgMapInput').value.trim();
+  if (!input) { alert('Escribe un ID'); return; }
+  if (!epgData || !epgData.channels[input]) {
+    alert('Ese ID no existe en la EPG descargada.');
+    return;
+  }
+  const key = ch.id || ch.name;
+  epgMappings[key] = input;
+  saveEpgMappings();
+  showToast('Canal vinculado a la EPG');
+  openEpg(epgModalChannelIndex);
+}
+
+render();
+
+// Service Worker
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('sw.js').catch(err => console.log('SW error:', err));
+  });
+}
+</script>
+</body>
+</html>
