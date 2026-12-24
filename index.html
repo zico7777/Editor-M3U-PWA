@@ -90,8 +90,8 @@
   }
   .player-status {
     position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
-    background: rgba(15,23,42,0.9); border: 1px solid #38bdf8;
-    padding: 12px 20px; border-radius: 10px; font-size: 0.9rem;
+    background: rgba(15,23,42,0.92); border: 1px solid #38bdf8;
+    padding: 14px 20px; border-radius: 10px; font-size: 0.9rem;
     display: none; text-align: center; max-width: 85%; z-index: 10;
   }
   .player-status.open { display: block; }
@@ -238,6 +238,7 @@ function render() {
       </div>
       ${selectMode ? '' : `<div class="actions">
         <button onclick="playChannel(${i})">▶</button>
+        <button onclick="openVlcIndex(${i})">📺</button>
         <button onclick="openEdit(${i})">✏️</button>
         <button class="danger" onclick="delChannel(${i})">🗑</button>
       </div>`}
@@ -410,11 +411,12 @@ function exportM3U() {
 
 /* ====== REPRODUCTOR ====== */
 
-function setStatus(msg, showM3U8Btn) {
+function setStatus(msg, showM3U8Btn, showVlcBtn) {
   const s = document.getElementById('playerStatus');
   if (!msg) { s.classList.remove('open'); s.innerHTML = ''; return; }
   let html = `<div>${msg}</div>`;
   if (showM3U8Btn) html += `<button class="primary" onclick="tryM3U8Again()">🎯 Probar como .m3u8</button>`;
+  if (showVlcBtn) html += `<button onclick="openInVlc()">📺 Abrir en VLC</button>`;
   s.innerHTML = html;
   s.classList.add('open');
 }
@@ -438,13 +440,27 @@ function loadHlsJs() {
 }
 
 function playChannel(i) {
+  const ch = channels[i];
+  if (!ch) return;
+  const isM3U8 = /\.m3u8(\?|$)/i.test(ch.url);
+
+  // Si NO es .m3u8, intentar directo en VLC de una vez para no perder tiempo
+  if (!isM3U8 && !forcedM3U8) {
+    currentPlayList = getFiltered();
+    currentPlayIndex = currentPlayList.findIndex(c => c === ch);
+    if (currentPlayIndex < 0) { currentPlayList = [ch]; currentPlayIndex = 0; }
+    openPlayer();
+    document.getElementById('playerTitle').textContent = ch.name || '(sin nombre)';
+    setStatus('Este canal no es HLS (.m3u8).\nSe recomienda abrirlo en VLC.', true, true);
+    return;
+  }
+
   currentPlayList = getFiltered();
-  currentPlayIndex = currentPlayList.findIndex(c => c === channels[i]);
+  currentPlayIndex = currentPlayList.findIndex(c => c === ch);
   if (currentPlayIndex < 0) {
-    currentPlayList = [channels[i]];
+    currentPlayList = [ch];
     currentPlayIndex = 0;
   }
-  forcedM3U8 = false;
   openPlayer();
   loadCurrent();
 }
@@ -483,8 +499,7 @@ function loadCurrent(useM3U8) {
   }
 
   const fail = (msg) => {
-    const isTs = /\.ts(\?|$)/i.test(c.url);
-    setStatus('⚠️ ' + msg, isTs && !forcedM3U8 && !useM3U8);
+    setStatus('⚠️ ' + msg, true, true);
   };
 
   const isHls = /\.m3u8(\?|$)/i.test(url);
@@ -519,6 +534,7 @@ function loadCurrent(useM3U8) {
       }
     }).catch(() => fail('No se pudo cargar el reproductor HLS'));
   } else {
+    // Para .ts que forzamos manualmente a m3u8
     v.src = url;
     v.addEventListener('loadedmetadata', () => setStatus(''), { once: true });
     v.play().catch(() => fail('Toca play manualmente'));
@@ -526,9 +542,7 @@ function loadCurrent(useM3U8) {
 }
 
 document.getElementById('video').addEventListener('error', () => {
-  const c = currentPlayList[currentPlayIndex];
-  const isTs = c && /\.ts(\?|$)/i.test(c.url);
-  setStatus('⚠️ No se pudo reproducir (formato no soportado o enlace caído)', isTs && !forcedM3U8);
+  setStatus('⚠️ No se pudo reproducir este formato en el navegador.', true, true);
 });
 document.getElementById('video').addEventListener('playing', () => setStatus(''));
 
@@ -537,23 +551,34 @@ function tryM3U8Again() {
   loadCurrent(true);
 }
 
-function openInVlc() {
-  const c = currentPlayList[currentPlayIndex];
-  if (!c || !c.url) return;
-  const url = c.url;
-  // Copiar al portapapeles
+function launchVlc(url) {
+  // Copiar al portapapeles por si falla el intent
   if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(url).then(() => {
-      showToast('Enlace copiado al portapapeles');
-    }).catch(() => {});
+    navigator.clipboard.writeText(url).catch(() => {});
   }
-  // Intentar abrir VLC en Android
-  const vlcUrl = 'intent://' + url.replace(/^https?:\/\//, '') + '#Intent;scheme=http;package=org.videolan.vlc;end';
+  // Intent directo a VLC en Android
+  const clean = url.replace(/^https?:\/\//, '');
+  const scheme = url.startsWith('https') ? 'https' : 'http';
+  const vlcUrl = `intent://${clean}#Intent;scheme=${scheme};package=org.videolan.vlc;end`;
   try {
     window.location.href = vlcUrl;
   } catch (e) {
-    showToast('Si no abre VLC, pega el enlace manualmente');
+    showToast('Enlace copiado. Pégalo en VLC.');
   }
+}
+
+function openInVlc() {
+  const c = currentPlayList[currentPlayIndex];
+  if (!c || !c.url) return;
+  launchVlc(c.url);
+  showToast('Abriendo en VLC...');
+}
+
+function openVlcIndex(i) {
+  const c = channels[i];
+  if (!c || !c.url) return;
+  launchVlc(c.url);
+  showToast('Abriendo en VLC: ' + (c.name || ''));
 }
 
 function playPrev() {
