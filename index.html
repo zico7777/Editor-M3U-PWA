@@ -166,6 +166,7 @@
     <button onclick="reloadStream()">🔄 Recargar</button>
     <button onclick="playNext()">⏭ Siguiente</button>
     <button onclick="tryM3U8Again()">🎯 Probar .m3u8</button>
+    <button onclick="copyCurrentUrl()">📋 Copiar enlace</button>
     <button onclick="openInVlc()">📺 Abrir en VLC</button>
     <button onclick="goFullscreen()">⛶ Pantalla completa</button>
   </div>
@@ -444,7 +445,6 @@ function playChannel(i) {
   if (!ch) return;
   const isM3U8 = /\.m3u8(\?|$)/i.test(ch.url);
 
-  // Si NO es .m3u8, intentar directo en VLC de una vez para no perder tiempo
   if (!isM3U8 && !forcedM3U8) {
     currentPlayList = getFiltered();
     currentPlayIndex = currentPlayList.findIndex(c => c === ch);
@@ -534,7 +534,6 @@ function loadCurrent(useM3U8) {
       }
     }).catch(() => fail('No se pudo cargar el reproductor HLS'));
   } else {
-    // Para .ts que forzamos manualmente a m3u8
     v.src = url;
     v.addEventListener('loadedmetadata', () => setStatus(''), { once: true });
     v.play().catch(() => fail('Toca play manualmente'));
@@ -551,19 +550,42 @@ function tryM3U8Again() {
   loadCurrent(true);
 }
 
-function launchVlc(url) {
-  // Copiar al portapapeles por si falla el intent
+function copyToClipboard(text, msg) {
   if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(url).catch(() => {});
+    navigator.clipboard.writeText(text).then(() => {
+      if (msg) showToast(msg);
+    }).catch(() => {
+      // Fallback con textarea
+      const ta = document.createElement('textarea');
+      ta.value = text; document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); if (msg) showToast(msg); } catch(e){}
+      document.body.removeChild(ta);
+    });
+  } else {
+    const ta = document.createElement('textarea');
+    ta.value = text; document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); if (msg) showToast(msg); } catch(e){}
+    document.body.removeChild(ta);
   }
-  // Intent directo a VLC en Android
+}
+
+function copyCurrentUrl() {
+  const c = currentPlayList[currentPlayIndex];
+  if (!c || !c.url) return;
+  copyToClipboard(c.url, 'Enlace copiado al portapapeles');
+}
+
+function launchVlc(url) {
   const clean = url.replace(/^https?:\/\//, '');
   const scheme = url.startsWith('https') ? 'https' : 'http';
-  const vlcUrl = `intent://${clean}#Intent;scheme=${scheme};package=org.videolan.vlc;end`;
+  const isHls = /\.m3u8(\?|$)/i.test(url);
+  const type = isHls ? 'application/x-mpegURL' : 'video/*';
+
+  const vlcUrl = `intent://${clean}#Intent;scheme=${scheme};package=org.videolan.vlc;type=${type};end`;
   try {
     window.location.href = vlcUrl;
   } catch (e) {
-    showToast('Enlace copiado. Pégalo en VLC.');
+    copyToClipboard(url, 'No se abrió VLC. Enlace copiado.');
   }
 }
 
@@ -571,14 +593,12 @@ function openInVlc() {
   const c = currentPlayList[currentPlayIndex];
   if (!c || !c.url) return;
   launchVlc(c.url);
-  showToast('Abriendo en VLC...');
 }
 
 function openVlcIndex(i) {
   const c = channels[i];
   if (!c || !c.url) return;
   launchVlc(c.url);
-  showToast('Abriendo en VLC: ' + (c.name || ''));
 }
 
 function playPrev() {
