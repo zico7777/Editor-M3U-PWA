@@ -77,9 +77,7 @@
     display: none; flex-direction: column;
   }
   .player.open { display: flex; }
-  .player video {
-    flex: 1; width: 100%; background: #000; object-fit: contain;
-  }
+  .player video { flex: 1; width: 100%; background: #000; object-fit: contain; }
   .player-bar {
     background: #0f172a; border-top: 1px solid #334155;
     padding: 10px 12px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
@@ -116,10 +114,18 @@
   .epg-item .time { color: #94a3b8; flex-shrink: 0; width: 90px; font-size: 0.8rem; }
   .epg-item .title { flex: 1; }
   .epg-item .title .sub { color: #94a3b8; font-size: 0.78rem; }
-  .epg-note { font-size: 0.8rem; color: #94a3b8; margin-bottom: 10px; }
+  .epg-note { font-size: 0.8rem; color: #94a3b8; margin-bottom: 10px; white-space: pre-line; }
   .epg-map { display: flex; gap: 8px; margin-bottom: 10px; }
   .epg-map input { flex: 1; }
   .epg-map button { flex-shrink: 0; }
+
+  /* Tabs del importador */
+  .tabs { display: flex; gap: 6px; margin-bottom: 12px; }
+  .tabs button { flex: 1; padding: 8px 6px; font-size: 0.8rem; }
+  .tabs button.active { background: #0284c7; border-color: #0284c7; color: #fff; }
+  .tab-pane { display: none; }
+  .tab-pane.active { display: block; }
+  .help-txt { font-size: 0.78rem; color: #94a3b8; margin-bottom: 10px; line-height: 1.35; }
 </style>
 </head>
 <body>
@@ -128,7 +134,8 @@
 
 <div class="toolbar">
   <button class="primary" onclick="openEdit()">＋ Nuevo canal</button>
-  <button onclick="document.getElementById('importFile').click()">📥 Importar M3U</button>
+  <button onclick="document.getElementById('importFile').click()">📥 Importar archivo</button>
+  <button onclick="openImportModal('m3u')">🌐 URL / Xtream</button>
   <button onclick="exportM3U()">📤 Exportar M3U</button>
   <button id="btnSelect" onclick="toggleSelect()">☑ Seleccionar</button>
   <button onclick="convertAllTs()">🔄 Convertir .ts a .m3u8</button>
@@ -167,6 +174,44 @@
     <div class="modal-actions">
       <button onclick="closeEdit()">Cancelar</button>
       <button class="primary" onclick="saveChannel()">Guardar</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal Importar URL / Xtream -->
+<div class="modal" id="importModal">
+  <div class="modal-content">
+    <h2>🌐 Importar lista</h2>
+
+    <div class="tabs">
+      <button id="tabM3u" class="active" onclick="switchTab('m3u')">URL M3U</button>
+      <button id="tabXtream" onclick="switchTab('xtream')">Xtream Codes</button>
+    </div>
+
+    <!-- Pestaña M3U -->
+    <div class="tab-pane active" id="paneM3u">
+      <div class="help-txt">Pega la URL directa de tu lista (.m3u o get.php). Si el servidor bloquea CORS, podrás abrirla en el navegador y descargarla para luego importarla como archivo.</div>
+      <div class="field"><label>URL de la lista M3U</label><input id="urlM3uInput" placeholder="http://servidor.com/get.php?username=...&type=m3u_plus"></div>
+      <div class="modal-actions" style="justify-content: flex-start; flex-wrap: wrap;">
+        <button class="primary" onclick="importFromM3uUrl()">Descargar e importar</button>
+        <button onclick="openLinkInBrowser(document.getElementById('urlM3uInput').value)">Abrir enlace</button>
+      </div>
+    </div>
+
+    <!-- Pestaña Xtream -->
+    <div class="tab-pane" id="paneXtream">
+      <div class="help-txt">Ingresa los datos de tu panel Xtream Codes. La app consulta la API y convierte los canales a formato M3U automáticamente.</div>
+      <div class="field"><label>Servidor (con puerto)</label><input id="xtServer" placeholder="http://go.iptvhn.net:25461"></div>
+      <div class="field"><label>Usuario</label><input id="xtUser" placeholder="usuario"></div>
+      <div class="field"><label>Contraseña</label><input id="xtPass" placeholder="clave"></div>
+      <div class="modal-actions" style="justify-content: flex-start; flex-wrap: wrap;">
+        <button class="primary" onclick="importFromXtream()">Conectar e importar</button>
+        <button onclick="testXtreamApi()">Probar API</button>
+      </div>
+    </div>
+
+    <div class="modal-actions">
+      <button onclick="closeImportModal()">Cerrar</button>
     </div>
   </div>
 </div>
@@ -400,34 +445,38 @@ function clearAll() {
   showToast('Lista vaciada');
 }
 
+function parseM3U(text) {
+  const lines = text.split(/\r?\n/);
+  let cur = null, count = 0;
+  for (let line of lines) {
+    line = line.trim();
+    if (line.startsWith('#EXTINF')) {
+      cur = { id: '', name: '', category: '', logo: '', epg: '', url: '' };
+      const attrs = line.match(/([a-zA-Z-]+)="([^"]*)"/g) || [];
+      attrs.forEach(a => {
+        const [k, v] = a.split('="');
+        const key = k.replace(/"/g, '');
+        const val = v.replace(/"$/, '');
+        if (key === 'tvg-id') cur.id = val;
+        else if (key === 'tvg-logo') cur.logo = val;
+        else if (key === 'group-title') cur.category = val;
+        else if (key === 'tvg-name') cur.epg = val;
+      });
+      const comma = line.indexOf(',');
+      if (comma >= 0) cur.name = line.substring(comma + 1).trim();
+    } else if (line && !line.startsWith('#') && cur) {
+      cur.url = line;
+      channels.push(cur); count++; cur = null;
+    }
+  }
+  return count;
+}
+
 function importM3U(e) {
   const file = e.target.files[0]; if (!file) return;
   const reader = new FileReader();
   reader.onload = ev => {
-    const text = ev.target.result;
-    const lines = text.split(/\r?\n/);
-    let cur = null, count = 0;
-    for (let line of lines) {
-      line = line.trim();
-      if (line.startsWith('#EXTINF')) {
-        cur = { id: '', name: '', category: '', logo: '', epg: '', url: '' };
-        const attrs = line.match(/([a-zA-Z-]+)="([^"]*)"/g) || [];
-        attrs.forEach(a => {
-          const [k, v] = a.split('="');
-          const key = k.replace(/"/g, '');
-          const val = v.replace(/"$/, '');
-          if (key === 'tvg-id') cur.id = val;
-          else if (key === 'tvg-logo') cur.logo = val;
-          else if (key === 'group-title') cur.category = val;
-          else if (key === 'tvg-name') cur.epg = val;
-        });
-        const comma = line.indexOf(',');
-        if (comma >= 0) cur.name = line.substring(comma + 1).trim();
-      } else if (line && !line.startsWith('#') && cur) {
-        cur.url = line;
-        channels.push(cur); count++; cur = null;
-      }
-    }
+    const count = parseM3U(ev.target.result);
     save(); render();
     alert(`Importados ${count} canales`);
     e.target.value = '';
@@ -453,6 +502,152 @@ function exportM3U() {
   a.download = 'lista.m3u';
   a.click();
   URL.revokeObjectURL(a.href);
+}
+
+/* ====== IMPORTAR URL / XTREAM ====== */
+
+function openImportModal(tab) {
+  document.getElementById('importModal').classList.add('open');
+  const saved = JSON.parse(localStorage.getItem('import_settings') || '{}');
+  if (saved.m3uUrl) document.getElementById('urlM3uInput').value = saved.m3uUrl;
+  if (saved.xtServer) document.getElementById('xtServer').value = saved.xtServer;
+  if (saved.xtUser) document.getElementById('xtUser').value = saved.xtUser;
+  if (saved.xtPass) document.getElementById('xtPass').value = saved.xtPass;
+  if (tab) switchTab(tab);
+}
+
+function closeImportModal() { document.getElementById('importModal').classList.remove('open'); }
+
+function switchTab(name) {
+  const isM3u = name === 'm3u';
+  document.getElementById('tabM3u').classList.toggle('active', isM3u);
+  document.getElementById('tabXtream').classList.toggle('active', !isM3u);
+  document.getElementById('paneM3u').classList.toggle('active', isM3u);
+  document.getElementById('paneXtream').classList.toggle('active', !isM3u);
+}
+
+function saveImportSettings() {
+  const s = {
+    m3uUrl: document.getElementById('urlM3uInput').value.trim(),
+    xtServer: document.getElementById('xtServer').value.trim(),
+    xtUser: document.getElementById('xtUser').value.trim(),
+    xtPass: document.getElementById('xtPass').value.trim(),
+  };
+  localStorage.setItem('import_settings', JSON.stringify(s));
+}
+
+function openLinkInBrowser(url) {
+  if (!url) { alert('Pega una URL primero'); return; }
+  saveImportSettings();
+  window.open(url, '_blank');
+}
+
+async function importFromM3uUrl() {
+  const url = document.getElementById('urlM3uInput').value.trim();
+  if (!url) { alert('Pega la URL de la lista'); return; }
+  saveImportSettings();
+  try {
+    const res = await fetch(url, { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const text = await res.text();
+    if (!text.includes('#EXTINF')) throw new Error('La respuesta no parece una lista M3U');
+    const count = parseM3U(text);
+    save(); render();
+    closeImportModal();
+    showToast(`Importados ${count} canales desde URL`);
+  } catch (e) {
+    const msg = 'No se pudo descargar directo (bloqueo CORS o error de red).\n\n' +
+      'Puedes tocar "Abrir enlace" para descargarla en el navegador y luego importarla como archivo.';
+    alert(msg);
+  }
+}
+
+function xtreamBase() {
+  let server = document.getElementById('xtServer').value.trim();
+  if (!server) { alert('Escribe el servidor'); return null; }
+  if (!/^https?:\/\//i.test(server)) server = 'http://' + server;
+  server = server.replace(/\/+$/, '');
+  return server;
+}
+
+async function xtreamFetch(action) {
+  const server = xtreamBase();
+  if (!server) return null;
+  const user = document.getElementById('xtUser').value.trim();
+  const pass = document.getElementById('xtPass').value.trim();
+  if (!user || !pass) { alert('Escribe usuario y contraseña'); return null; }
+  saveImportSettings();
+  const url = `${server}/player_api.php?username=${encodeURIComponent(user)}&password=${encodeURIComponent(pass)}&action=${action}`;
+  const res = await fetch(url, { cache: 'no-store' });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  return await res.json();
+}
+
+async function testXtreamApi() {
+  try {
+    const server = xtreamBase();
+    if (!server) return;
+    const user = document.getElementById('xtUser').value.trim();
+    const pass = document.getElementById('xtPass').value.trim();
+    saveImportSettings();
+    const url = `${server}/player_api.php?username=${encodeURIComponent(user)}&password=${encodeURIComponent(pass)}`;
+    const res = await fetch(url, { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    if (data.user_info && data.user_info.auth === 1) {
+      alert('✅ Conexión correcta.\nUsuario: ' + (data.user_info.username || user) +
+            '\nEstado: ' + (data.user_info.status || 'Activo'));
+    } else {
+      alert('⚠️ El servidor respondió, pero las credenciales no son válidas o la cuenta está inactiva.');
+    }
+  } catch (e) {
+    alert('❌ No se pudo conectar por CORS o red.\n\nPrueba abrir esta URL en el navegador para verificar:\n' +
+          (xtreamBase() || '') + '/player_api.php?username=...&password=...');
+  }
+}
+
+async function importFromXtream() {
+  try {
+    const server = xtreamBase();
+    if (!server) return;
+    const user = document.getElementById('xtUser').value.trim();
+    const pass = document.getElementById('xtPass').value.trim();
+
+    const streams = await xtreamFetch('get_live_streams');
+    if (!Array.isArray(streams)) throw new Error('Respuesta inesperada de get_live_streams');
+
+    let cats = [];
+    try { cats = await xtreamFetch('get_live_categories'); } catch(_) {}
+    const catMap = {};
+    if (Array.isArray(cats)) cats.forEach(c => { catMap[String(c.category_id)] = c.category_name; });
+
+    let added = 0;
+    streams.forEach(s => {
+      const id = s.stream_id;
+      const name = s.name || ('Canal ' + id);
+      const catName = s.category_id && catMap[String(s.category_id)] ? catMap[String(s.category_id)] : (s.category_name || '');
+      const logo = s.stream_icon || '';
+      const epgId = s.epg_channel_id || '';
+      const ext = (s.container_extension || 'ts').toLowerCase();
+      const url = `${server}/live/${encodeURIComponent(user)}/${encodeURIComponent(pass)}/${id}.${ext}`;
+      channels.push({
+        id: epgId || String(id),
+        name: name,
+        category: catName,
+        logo: logo,
+        epg: epgId || '',
+        url: url
+      });
+      added++;
+    });
+
+    save(); render();
+    closeImportModal();
+    showToast(`Importados ${added} canales desde Xtream`);
+  } catch (e) {
+    alert('❌ No se pudo importar desde Xtream.\n\nMotivo: ' + e.message +
+          '\n\nSi es por CORS, algunos paneles bloquean el navegador. En ese caso, exporta desde otro sitio o usa la URL M3U.');
+  }
 }
 
 /* ====== REPRODUCTOR ====== */
@@ -670,7 +865,6 @@ function goFullscreen() {
 /* ====== EPG ====== */
 
 function parseXmlDate(s) {
-  // Formato: 20261222010000 -0600
   const m = s.match(/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})\s*([+-]\d{4})?$/);
   if (!m) return new Date(s);
   const [, y, mo, d, h, mi, se, tz] = m;
@@ -681,7 +875,6 @@ function parseXmlDate(s) {
 
 async function loadEpg(force) {
   const now = Date.now();
-  // Caché de 6 horas
   if (!force && epgData && (now - epgFetchedAt) < 6 * 3600 * 1000) return epgData;
   const res = await fetch(EPG_URL, { cache: 'no-store' });
   if (!res.ok) throw new Error('Error al descargar la EPG');
@@ -718,12 +911,9 @@ async function loadEpg(force) {
 }
 
 function getEpgIdForChannel(ch) {
-  // 1) Mapeo manual guardado
   const key = ch.id || ch.name;
   if (epgMappings[key] && epgData && epgData.channels[epgMappings[key]]) return epgMappings[key];
-  // 2) tvg-id directo
   if (ch.id && epgData && epgData.channels[ch.id]) return ch.id;
-  // 3) tvg-name / epg field
   if (ch.epg && epgData && epgData.channels[ch.epg]) return ch.epg;
   return null;
 }
@@ -763,7 +953,6 @@ async function openEpg(channelIndex) {
   const now = Date.now();
 
   if (epgModalChannelIndex < 0) {
-    // Mostrar todos los canales de la EPG
     titleEl.textContent = '📅 Canales en la EPG';
     noteEl.textContent = `${Object.keys(epgData.channels).length} canales en la guía`;
     const items = Object.entries(epgData.channels).map(([id, ch]) => {
@@ -778,7 +967,6 @@ async function openEpg(channelIndex) {
     return;
   }
 
-  // Canal específico
   const ch = channels[epgModalChannelIndex];
   if (!ch) return;
   titleEl.textContent = '📅 ' + (ch.name || 'Canal');
@@ -788,7 +976,6 @@ async function openEpg(channelIndex) {
     noteEl.textContent = 'Este canal no tiene ID vinculado a la EPG. Escribe el ID exacto para vincularlo.';
     mapEl.style.display = 'flex';
     document.getElementById('epgMapInput').value = '';
-    // Sugerencia: listar IDs disponibles
     const available = Object.keys(epgData.channels).slice(0, 20).join(', ');
     noteEl.textContent += '\nAlgunos IDs disponibles: ' + available;
     listEl.innerHTML = '';
@@ -824,7 +1011,6 @@ async function openEpg(channelIndex) {
 
   noteEl.textContent = `${progs.length} programas en la guía`;
 
-  // Mostrar programas del día actual
   const todayStart = new Date(); todayStart.setHours(0,0,0,0);
   const todayEnd = new Date(todayStart); todayEnd.setDate(todayEnd.getDate() + 1);
 
@@ -876,7 +1062,6 @@ function saveEpgMapping() {
 
 render();
 
-// Service Worker
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('sw.js').catch(err => console.log('SW error:', err));
