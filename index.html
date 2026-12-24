@@ -90,18 +90,19 @@
   }
   .player-status {
     position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
-    background: rgba(15,23,42,0.85); border: 1px solid #38bdf8;
+    background: rgba(15,23,42,0.9); border: 1px solid #38bdf8;
     padding: 12px 20px; border-radius: 10px; font-size: 0.9rem;
-    display: none; text-align: center; max-width: 85%;
+    display: none; text-align: center; max-width: 85%; z-index: 10;
   }
   .player-status.open { display: block; }
+  .player-status button { margin-top: 8px; display: block; width: 100%; }
   .player-top {
     position: absolute; top: 0; left: 0; right: 0; padding: 10px 12px;
     display: flex; gap: 8px; align-items: center;
     background: linear-gradient(180deg, rgba(0,0,0,0.7), transparent);
-    pointer-events: none;
+    z-index: 20;
   }
-  .player-top button, .player-top .player-title { pointer-events: auto; }
+  .player-top button { pointer-events: auto; }
 </style>
 </head>
 <body>
@@ -113,6 +114,7 @@
   <button onclick="document.getElementById('importFile').click()">📥 Importar M3U</button>
   <button onclick="exportM3U()">📤 Exportar M3U</button>
   <button id="btnSelect" onclick="toggleSelect()">☑ Seleccionar</button>
+  <button onclick="convertAllTs()">🔄 Convertir .ts a .m3u8</button>
   <button onclick="deleteByCategory()">🗂 Borrar categoría</button>
   <button class="danger" onclick="clearAll()">🗑 Limpiar todo</button>
   <button id="btnUndo" onclick="undo()" disabled>↩ Deshacer</button>
@@ -163,6 +165,8 @@
     <button onclick="playPrev()">⏮ Anterior</button>
     <button onclick="reloadStream()">🔄 Recargar</button>
     <button onclick="playNext()">⏭ Siguiente</button>
+    <button onclick="tryM3U8Again()">🎯 Probar .m3u8</button>
+    <button onclick="openInVlc()">📺 Abrir en VLC</button>
     <button onclick="goFullscreen()">⛶ Pantalla completa</button>
   </div>
 </div>
@@ -178,6 +182,7 @@ let currentPlayList = [];
 let currentPlayIndex = -1;
 let hls = null;
 let hlsLoading = false;
+let forcedM3U8 = false;
 
 function save() { localStorage.setItem('m3u_channels', JSON.stringify(channels)); }
 
@@ -270,6 +275,16 @@ function deleteSelected() {
   idxs.forEach(i => channels.splice(i, 1));
   selected.clear(); save(); render();
   showToast(`${idxs.length} canal(es) eliminado(s)`);
+}
+
+function convertAllTs() {
+  const tsChannels = channels.filter(c => /\.ts(\?|$)/i.test(c.url));
+  if (!tsChannels.length) { alert('No hay canales con extensión .ts'); return; }
+  if (!confirm(`¿Convertir ${tsChannels.length} canal(es) de .ts a .m3u8?`)) return;
+  pushUndo();
+  tsChannels.forEach(c => { c.url = c.url.replace(/\.ts(\?|$)/i, '.m3u8$1'); });
+  save(); render();
+  showToast(`${tsChannels.length} canales convertidos a .m3u8`);
 }
 
 function deleteByCategory() {
@@ -395,10 +410,13 @@ function exportM3U() {
 
 /* ====== REPRODUCTOR ====== */
 
-function setStatus(msg) {
+function setStatus(msg, showM3U8Btn) {
   const s = document.getElementById('playerStatus');
-  if (!msg) { s.classList.remove('open'); s.textContent = ''; return; }
-  s.textContent = msg; s.classList.add('open');
+  if (!msg) { s.classList.remove('open'); s.innerHTML = ''; return; }
+  let html = `<div>${msg}</div>`;
+  if (showM3U8Btn) html += `<button class="primary" onclick="tryM3U8Again()">🎯 Probar como .m3u8</button>`;
+  s.innerHTML = html;
+  s.classList.add('open');
 }
 
 function loadHlsJs() {
@@ -426,6 +444,7 @@ function playChannel(i) {
     currentPlayList = [channels[i]];
     currentPlayIndex = 0;
   }
+  forcedM3U8 = false;
   openPlayer();
   loadCurrent();
 }
@@ -446,7 +465,7 @@ function closePlayer() {
   setStatus('');
 }
 
-function loadCurrent() {
+function loadCurrent(useM3U8) {
   const c = currentPlayList[currentPlayIndex];
   if (!c) return;
   document.getElementById('playerTitle').textContent = c.name || '(sin nombre)';
@@ -458,13 +477,19 @@ function loadCurrent() {
   v.removeAttribute('src');
   v.load();
 
-  const url = c.url;
+  let url = c.url;
+  if (useM3U8 || forcedM3U8) {
+    url = url.replace(/\.ts(\?|$)/i, '.m3u8$1');
+  }
 
   const fail = (msg) => {
-    setStatus('⚠️ ' + msg);
+    const isTs = /\.ts(\?|$)/i.test(c.url);
+    setStatus('⚠️ ' + msg, isTs && !forcedM3U8 && !useM3U8);
   };
 
-  if (/\.m3u8(\?|$)/i.test(url)) {
+  const isHls = /\.m3u8(\?|$)/i.test(url);
+
+  if (isHls) {
     loadHlsJs().then(Hls => {
       if (Hls.isSupported()) {
         hls = new Hls({ enableWorker: true, lowLatencyMode: false });
@@ -501,19 +526,47 @@ function loadCurrent() {
 }
 
 document.getElementById('video').addEventListener('error', () => {
-  setStatus('⚠️ No se pudo reproducir (formato no soportado o enlace caído)');
+  const c = currentPlayList[currentPlayIndex];
+  const isTs = c && /\.ts(\?|$)/i.test(c.url);
+  setStatus('⚠️ No se pudo reproducir (formato no soportado o enlace caído)', isTs && !forcedM3U8);
 });
 document.getElementById('video').addEventListener('playing', () => setStatus(''));
+
+function tryM3U8Again() {
+  forcedM3U8 = true;
+  loadCurrent(true);
+}
+
+function openInVlc() {
+  const c = currentPlayList[currentPlayIndex];
+  if (!c || !c.url) return;
+  const url = c.url;
+  // Copiar al portapapeles
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(url).then(() => {
+      showToast('Enlace copiado al portapapeles');
+    }).catch(() => {});
+  }
+  // Intentar abrir VLC en Android
+  const vlcUrl = 'intent://' + url.replace(/^https?:\/\//, '') + '#Intent;scheme=http;package=org.videolan.vlc;end';
+  try {
+    window.location.href = vlcUrl;
+  } catch (e) {
+    showToast('Si no abre VLC, pega el enlace manualmente');
+  }
+}
 
 function playPrev() {
   if (!currentPlayList.length) return;
   currentPlayIndex = (currentPlayIndex - 1 + currentPlayList.length) % currentPlayList.length;
+  forcedM3U8 = false;
   loadCurrent();
 }
 
 function playNext() {
   if (!currentPlayList.length) return;
   currentPlayIndex = (currentPlayIndex + 1) % currentPlayList.length;
+  forcedM3U8 = false;
   loadCurrent();
 }
 
