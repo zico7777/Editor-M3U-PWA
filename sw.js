@@ -1,4 +1,4 @@
-const CACHE = 'm3u-pwa-v8';
+const CACHE = 'm3u-pwa-v9';
 const ASSETS = ['./index.html', './manifest.json'];
 
 self.addEventListener('install', e => {
