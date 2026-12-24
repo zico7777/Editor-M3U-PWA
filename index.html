@@ -71,6 +71,21 @@
   }
   .toast.open { display: block; }
 
+  /* Selector de lista */
+  .list-selector {
+    display: flex; gap: 8px; margin-bottom: 12px; align-items: center;
+  }
+  .list-selector select { flex: 1; }
+  .list-item {
+    background: #1e293b; border: 1px solid #334155; border-radius: 8px;
+    padding: 10px; margin-bottom: 8px;
+  }
+  .list-item.active { border-color: #38bdf8; background: #172554; }
+  .list-item .list-name { font-weight: 600; font-size: 0.95rem; margin-bottom: 4px; }
+  .list-item .list-meta { font-size: 0.78rem; color: #94a3b8; margin-bottom: 8px; }
+  .list-item .list-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  .list-item .list-actions button { padding: 4px 8px; font-size: 0.75rem; }
+
   /* Reproductor */
   .player {
     position: fixed; inset: 0; background: #000; z-index: 300;
@@ -140,10 +155,15 @@
   <button id="btnSelect" onclick="toggleSelect()">☑ Seleccionar</button>
   <button onclick="convertAllTs()">🔄 Convertir .ts a .m3u8</button>
   <button onclick="deleteByCategory()">🗂 Borrar categoría</button>
-  <button class="danger" onclick="clearAll()">🗑 Limpiar todo</button>
+  <button class="danger" onclick="clearAll()">🗑 Limpiar lista</button>
   <button id="btnUndo" onclick="undo()" disabled>↩ Deshacer</button>
   <button onclick="openEpg()">📅 Guía EPG</button>
+  <button onclick="openListsModal()">📁 Listas</button>
   <input type="file" id="importFile" accept=".m3u,.m3u8,.txt" style="display:none" onchange="importM3U(event)">
+</div>
+
+<div class="list-selector">
+  <select id="activeListSelect" onchange="switchActiveList(this.value)"></select>
 </div>
 
 <div class="selbar" id="selbar">
@@ -178,6 +198,24 @@
   </div>
 </div>
 
+<!-- Modal Listas -->
+<div class="modal" id="listsModal">
+  <div class="modal-content">
+    <h2>📁 Mis listas</h2>
+    <div id="listsContainer"></div>
+    <div class="field" style="margin-top: 12px;">
+      <label>Nueva lista</label>
+      <input id="newListName" placeholder="Nombre de la nueva lista...">
+    </div>
+    <div class="modal-actions" style="justify-content: flex-start;">
+      <button class="primary" onclick="createNewList()">＋ Crear lista</button>
+    </div>
+    <div class="modal-actions">
+      <button onclick="closeListsModal()">Cerrar</button>
+    </div>
+  </div>
+</div>
+
 <!-- Modal Importar URL / Xtream -->
 <div class="modal" id="importModal">
   <div class="modal-content">
@@ -186,6 +224,19 @@
     <div class="tabs">
       <button id="tabM3u" class="active" onclick="switchTab('m3u')">URL M3U</button>
       <button id="tabXtream" onclick="switchTab('xtream')">Xtream Codes</button>
+    </div>
+
+    <div class="field">
+      <label>¿Dónde importar?</label>
+      <select id="importTarget">
+        <option value="add">Agregar al final de la lista actual</option>
+        <option value="replace">Reemplazar la lista actual</option>
+        <option value="new">Crear una nueva lista</option>
+      </select>
+    </div>
+    <div class="field" id="newListNameField" style="display:none;">
+      <label>Nombre de la nueva lista</label>
+      <input id="importNewListName" placeholder="Ej: Xtream Principal">
     </div>
 
     <!-- Pestaña M3U -->
@@ -258,7 +309,14 @@
 
 <script>
 const EPG_URL = 'https://raw.githubusercontent.com/zico7777/Zico_IPTV-epg/refs/heads/main/guide.xml';
-let channels = JSON.parse(localStorage.getItem('m3u_channels') || '[]');
+
+// Estado de listas
+let lists = [];
+let activeListId = null;
+
+// Canales actuales (de la lista activa)
+let channels = [];
+
 let selected = new Set();
 let selectMode = false;
 let undoStack = [];
@@ -274,8 +332,46 @@ let epgFetchedAt = parseInt(localStorage.getItem('epg_fetched_at') || '0', 10);
 let epgMappings = JSON.parse(localStorage.getItem('epg_mappings') || '{}');
 let epgModalChannelIndex = -1;
 
-function save() { localStorage.setItem('m3u_channels', JSON.stringify(channels)); }
+/* ====== PERSISTENCIA DE LISTAS ====== */
+
+function initLists() {
+  const saved = JSON.parse(localStorage.getItem('m3u_lists') || 'null');
+  if (saved && Array.isArray(saved.lists) && saved.lists.length) {
+    lists = saved.lists;
+    activeListId = saved.activeListId || lists[0].id;
+    // Asegurar que el activeListId exista
+    if (!lists.find(l => l.id === activeListId)) activeListId = lists[0].id;
+  } else {
+    // Migración desde el formato anterior (m3u_channels)
+    const oldChannels = JSON.parse(localStorage.getItem('m3u_channels') || '[]');
+    const id = 'list_' + Date.now();
+    lists = [{ id, name: 'Principal', channels: oldChannels }];
+    activeListId = id;
+    saveLists();
+  }
+  loadActiveChannels();
+}
+
+function saveLists() {
+  localStorage.setItem('m3u_lists', JSON.stringify({ lists, activeListId }));
+}
+
+function loadActiveChannels() {
+  const l = lists.find(x => x.id === activeListId);
+  channels = l ? l.channels : [];
+}
+
+function syncActiveChannels() {
+  const l = lists.find(x => x.id === activeListId);
+  if (l) l.channels = channels;
+  saveLists();
+}
+
+function save() { syncActiveChannels(); }
+
 function saveEpgMappings() { localStorage.setItem('epg_mappings', JSON.stringify(epgMappings)); }
+
+/* ====== UTILIDADES ====== */
 
 function showToast(msg) {
   const t = document.getElementById('toast');
@@ -297,16 +393,30 @@ function undo() {
   showToast('Cambio deshecho');
 }
 
-function getFiltered() {
-  const q = document.getElementById('search').value.toLowerCase();
-  const cat = document.getElementById('categoryFilter').value;
-  return channels.filter(c =>
-    (!cat || c.category === cat) &&
-    (!q || (c.name||'').toLowerCase().includes(q) || (c.id||'').toLowerCase().includes(q))
-  );
+function esc(s) { return (s||'').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
+
+/* ====== RENDER ====== */
+
+function renderListSelector() {
+  const sel = document.getElementById('activeListSelect');
+  sel.innerHTML = lists.map(l =>
+    `<option value="${l.id}"${l.id===activeListId?' selected':''}>${esc(l.name)} (${l.channels.length})</option>`
+  ).join('');
+}
+
+function switchActiveList(id) {
+  activeListId = id;
+  saveLists();
+  loadActiveChannels();
+  selected.clear();
+  undoStack = [];
+  document.getElementById('btnUndo').disabled = true;
+  render();
 }
 
 function render() {
+  renderListSelector();
+
   const cats = [...new Set(channels.map(c => c.category).filter(Boolean))].sort();
   const sel = document.getElementById('categoryFilter');
   const cur = sel.value;
@@ -337,7 +447,78 @@ function render() {
   }).join('');
 }
 
-function esc(s) { return (s||'').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
+function getFiltered() {
+  const q = document.getElementById('search').value.toLowerCase();
+  const cat = document.getElementById('categoryFilter').value;
+  return channels.filter(c =>
+    (!cat || c.category === cat) &&
+    (!q || (c.name||'').toLowerCase().includes(q) || (c.id||'').toLowerCase().includes(q))
+  );
+}
+
+/* ====== GESTIÓN DE LISTAS ====== */
+
+function openListsModal() {
+  renderListsModal();
+  document.getElementById('listsModal').classList.add('open');
+}
+function closeListsModal() { document.getElementById('listsModal').classList.remove('open'); }
+
+function renderListsModal() {
+  const c = document.getElementById('listsContainer');
+  c.innerHTML = lists.map(l => `
+    <div class="list-item${l.id===activeListId?' active':''}">
+      <div class="list-name">${esc(l.name)} ${l.id===activeListId?'✅':''}</div>
+      <div class="list-meta">${l.channels.length} canales</div>
+      <div class="list-actions">
+        ${l.id===activeListId ? '' : `<button onclick="switchAndClose('${l.id}')">Usar</button>`}
+        <button onclick="renameList('${l.id}')">✏️ Renombrar</button>
+        <button class="danger" onclick="deleteList('${l.id}')">🗑 Eliminar</button>
+      </div>
+    </div>
+  `).join('');
+}
+
+function switchAndClose(id) {
+  switchActiveList(id);
+  closeListsModal();
+}
+
+function createNewList() {
+  const name = document.getElementById('newListName').value.trim();
+  if (!name) { alert('Escribe un nombre'); return; }
+  const id = 'list_' + Date.now();
+  lists.push({ id, name, channels: [] });
+  saveLists();
+  document.getElementById('newListName').value = '';
+  renderListsModal();
+  showToast('Lista creada');
+}
+
+function renameList(id) {
+  const l = lists.find(x => x.id === id);
+  if (!l) return;
+  const newName = prompt('Nuevo nombre:', l.name);
+  if (!newName) return;
+  l.name = newName.trim();
+  saveLists();
+  renderListsModal();
+  renderListSelector();
+}
+
+function deleteList(id) {
+  if (lists.length <= 1) { alert('No puedes borrar la última lista'); return; }
+  const l = lists.find(x => x.id === id);
+  if (!confirm(`¿Eliminar la lista "${l.name}" y sus ${l.channels.length} canales?`)) return;
+  lists = lists.filter(x => x.id !== id);
+  if (activeListId === id) activeListId = lists[0].id;
+  saveLists();
+  loadActiveChannels();
+  renderListsModal();
+  render();
+}
+
+/* ====== ACCIONES SOBRE CANALES ====== */
 
 function toggleSelect() {
   selectMode = !selectMode;
@@ -439,15 +620,18 @@ function delChannel(i) {
 
 function clearAll() {
   if (!channels.length) return;
-  if (!confirm('¿Borrar TODOS los canales?')) return;
+  if (!confirm(`¿Borrar TODOS los canales de la lista actual?`)) return;
   pushUndo();
   channels = []; selected.clear(); save(); render();
   showToast('Lista vaciada');
 }
 
+/* ====== IMPORTAR / EXPORTAR ====== */
+
 function parseM3U(text) {
   const lines = text.split(/\r?\n/);
-  let cur = null, count = 0;
+  let cur = null;
+  const parsed = [];
   for (let line of lines) {
     line = line.trim();
     if (line.startsWith('#EXTINF')) {
@@ -466,19 +650,71 @@ function parseM3U(text) {
       if (comma >= 0) cur.name = line.substring(comma + 1).trim();
     } else if (line && !line.startsWith('#') && cur) {
       cur.url = line;
-      channels.push(cur); count++; cur = null;
+      parsed.push(cur);
+      cur = null;
     }
   }
-  return count;
+  return parsed;
+}
+
+function askImportTarget() {
+  // Devuelve { mode, newListName }
+  const target = document.getElementById('importTarget').value;
+  if (target === 'new') {
+    const name = document.getElementById('importNewListName').value.trim();
+    if (!name) { alert('Escribe un nombre para la nueva lista'); return null; }
+    return { mode: 'new', newListName: name };
+  }
+  return { mode: target };
+}
+
+function applyImport(newChannels, target) {
+  if (target.mode === 'new') {
+    const id = 'list_' + Date.now();
+    lists.push({ id, name: target.newListName, channels: newChannels });
+    activeListId = id;
+    saveLists();
+    loadActiveChannels();
+  } else if (target.mode === 'replace') {
+    pushUndo();
+    channels = newChannels;
+    save();
+  } else { // add
+    channels = channels.concat(newChannels);
+    save();
+  }
+  render();
 }
 
 function importM3U(e) {
   const file = e.target.files[0]; if (!file) return;
   const reader = new FileReader();
   reader.onload = ev => {
-    const count = parseM3U(ev.target.result);
-    save(); render();
-    alert(`Importados ${count} canales`);
+    const parsed = parseM3U(ev.target.result);
+    if (!parsed.length) { alert('No se encontraron canales en el archivo'); e.target.value = ''; return; }
+    // Preguntar destino
+    const currentName = (lists.find(l => l.id === activeListId) || {}).name || 'Principal';
+    const mode = prompt(
+      `Se encontraron ${parsed.length} canales.\n\n` +
+      `¿Qué quieres hacer?\n` +
+      `1 = Agregar a la lista actual ("${currentName}")\n` +
+      `2 = Reemplazar la lista actual\n` +
+      `3 = Crear una nueva lista`,
+      '1'
+    );
+    if (!mode) { e.target.value = ''; return; }
+    let target;
+    if (mode === '3') {
+      const name = prompt('Nombre de la nueva lista:');
+      if (!name) { e.target.value = ''; return; }
+      target = { mode: 'new', newListName: name.trim() };
+    } else if (mode === '2') {
+      target = { mode: 'replace' };
+    } else {
+      target = { mode: 'add' };
+    }
+    applyImport(parsed, target);
+    showToast(`Importados ${parsed.length} canales`);
     e.target.value = '';
   };
   reader.readAsText(file);
@@ -499,7 +735,8 @@ function exportM3U() {
   const blob = new Blob([out], { type: 'audio/x-mpegurl' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = 'lista.m3u';
+  const activeName = (lists.find(l => l.id === activeListId) || {}).name || 'lista';
+  a.download = activeName.replace(/\s+/g,'_') + '.m3u';
   a.click();
   URL.revokeObjectURL(a.href);
 }
@@ -514,9 +751,18 @@ function openImportModal(tab) {
   if (saved.xtUser) document.getElementById('xtUser').value = saved.xtUser;
   if (saved.xtPass) document.getElementById('xtPass').value = saved.xtPass;
   if (tab) switchTab(tab);
+  updateImportTargetUI();
 }
 
 function closeImportModal() { document.getElementById('importModal').classList.remove('open'); }
+
+function updateImportTargetUI() {
+  const target = document.getElementById('importTarget').value;
+  document.getElementById('newListNameField').style.display = target === 'new' ? 'block' : 'none';
+}
+
+// Listener para mostrar/ocultar campo de nombre
+document.getElementById('importTarget').addEventListener('change', updateImportTargetUI);
 
 function switchTab(name) {
   const isM3u = name === 'm3u';
@@ -546,19 +792,22 @@ async function importFromM3uUrl() {
   const url = document.getElementById('urlM3uInput').value.trim();
   if (!url) { alert('Pega la URL de la lista'); return; }
   saveImportSettings();
+  const target = askImportTarget();
+  if (!target) return;
+
   try {
     const res = await fetch(url, { cache: 'no-store' });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const text = await res.text();
     if (!text.includes('#EXTINF')) throw new Error('La respuesta no parece una lista M3U');
-    const count = parseM3U(text);
-    save(); render();
+    const parsed = parseM3U(text);
+    if (!parsed.length) throw new Error('No se encontraron canales');
+    applyImport(parsed, target);
     closeImportModal();
-    showToast(`Importados ${count} canales desde URL`);
+    showToast(`Importados ${parsed.length} canales desde URL`);
   } catch (e) {
-    const msg = 'No se pudo descargar directo (bloqueo CORS o error de red).\n\n' +
-      'Puedes tocar "Abrir enlace" para descargarla en el navegador y luego importarla como archivo.';
-    alert(msg);
+    alert('No se pudo descargar directo (bloqueo CORS o error de red).\n\n' +
+          'Puedes tocar "Abrir enlace" para descargarla en el navegador y luego importarla como archivo.');
   }
 }
 
@@ -607,6 +856,9 @@ async function testXtreamApi() {
 }
 
 async function importFromXtream() {
+  const target = askImportTarget();
+  if (!target) return;
+
   try {
     const server = xtreamBase();
     if (!server) return;
@@ -621,7 +873,7 @@ async function importFromXtream() {
     const catMap = {};
     if (Array.isArray(cats)) cats.forEach(c => { catMap[String(c.category_id)] = c.category_name; });
 
-    let added = 0;
+    const parsed = [];
     streams.forEach(s => {
       const id = s.stream_id;
       const name = s.name || ('Canal ' + id);
@@ -630,7 +882,7 @@ async function importFromXtream() {
       const epgId = s.epg_channel_id || '';
       const ext = (s.container_extension || 'ts').toLowerCase();
       const url = `${server}/live/${encodeURIComponent(user)}/${encodeURIComponent(pass)}/${id}.${ext}`;
-      channels.push({
+      parsed.push({
         id: epgId || String(id),
         name: name,
         category: catName,
@@ -638,15 +890,14 @@ async function importFromXtream() {
         epg: epgId || '',
         url: url
       });
-      added++;
     });
 
-    save(); render();
+    applyImport(parsed, target);
     closeImportModal();
-    showToast(`Importados ${added} canales desde Xtream`);
+    showToast(`Importados ${parsed.length} canales desde Xtream`);
   } catch (e) {
     alert('❌ No se pudo importar desde Xtream.\n\nMotivo: ' + e.message +
-          '\n\nSi es por CORS, algunos paneles bloquean el navegador. En ese caso, exporta desde otro sitio o usa la URL M3U.');
+          '\n\nSi es por CORS, algunos paneles bloquean el navegador.');
   }
 }
 
@@ -1060,6 +1311,9 @@ function saveEpgMapping() {
   openEpg(epgModalChannelIndex);
 }
 
+/* ====== INICIO ====== */
+
+initLists();
 render();
 
 if ('serviceWorker' in navigator) {
